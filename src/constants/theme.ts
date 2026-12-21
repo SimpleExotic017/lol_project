@@ -1,0 +1,25 @@
+export const HextechTheme = {
+  colors: {
+    bg: "#091428",
+    bgElevated: "#0A1428",
+    card: "#0D1B2A",
+    cardHover: "#13263A",
+    border: "#463714",
+    borderGold: "#C89B3C",
+    gold: "#C8AA6E",
+    goldBright: "#F0E6D2",
+    cyan: "#0AC8B9",
+    cyanDark: "#005A82",
+    text: "#F0E6D2",
+    textSecondary: "#A09B8C",
+    textDark: "#091428",
+    danger: "#E84057",
+    success: "#10B981",
+  },
+  radius: {
+    sm: 8,
+    md: 12,
+    lg: 16,
+    round: 999,
+  },
+};
