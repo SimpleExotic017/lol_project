@@ -53,16 +53,21 @@ function mapItemCategory(item) {
   return "Attack";
 }
 
-function mapChampionRole(tags = []) {
-  const list = Array.isArray(tags) ? tags : [];
+function pickBetterItem(current, candidate) {
+  const currentScore =
+    (current._purchasable ? 10 : 0) +
+    (current._hasRecipe ? 2 : 0) +
+    (current.gold_cost > 0 ? 1 : 0);
+  const candidateScore =
+    (candidate._purchasable ? 10 : 0) +
+    (candidate._hasRecipe ? 2 : 0) +
+    (candidate.gold_cost > 0 ? 1 : 0);
 
-  if (list.includes("Tank")) return "Tank";
-  if (list.includes("Mage")) return "Mage";
-  if (list.includes("Assassin")) return "Assassin";
-  if (list.includes("Marksman")) return "Assassin";
-  if (list.includes("Support")) return "Mage";
-  if (list.includes("Fighter")) return "Tank";
-  return "Tank";
+  if (candidateScore !== currentScore) {
+    return candidateScore > currentScore ? candidate : current;
+  }
+  // Bij gelijke score: kies de laagste numerieke ID (vaak de originele item-ID)
+  return Number(candidate.id) < Number(current.id) ? candidate : current;
 }
 
 function chunkArray(items, size) {
@@ -124,21 +129,51 @@ async function main() {
   }
   await upsertInChunks("runes", runeRows);
 
-  // 2. Items (Summoner's Rift / koopbare items met prijs > 0)
+  // 2. Items (alleen Summoner's Rift winkel-items, zonder Ornn/dubbele namen)
   const itemData = await fetchJson(`${baseUrl}/data/${LOCALE}/item.json`);
-  const itemRows = Object.entries(itemData.data ?? {})
-    .filter(([, item]) => {
-      const gold = item?.gold?.total ?? 0;
-      const onSR = item?.maps?.["11"] !== false;
-      return gold > 0 && onSR && item?.name;
-    })
-    .map(([id, item]) => ({
+  const dedupedByName = new Map();
+
+  for (const [id, item] of Object.entries(itemData.data ?? {})) {
+    const goldCost = Number(item?.gold?.total ?? 0);
+    const purchasable = item?.gold?.purchasable !== false;
+    const onSummonersRift = item?.maps?.["11"] === true;
+    const inStore = item?.inStore !== false;
+    const isAllyRestricted = Boolean(item?.requiredAlly);
+
+    if (
+      !item?.name ||
+      !onSummonersRift ||
+      !inStore ||
+      !purchasable ||
+      isAllyRestricted ||
+      goldCost <= 0
+    ) {
+      continue;
+    }
+
+    const candidate = {
       id: String(id),
-      name: item.name,
+      name: item.name.trim(),
       category: mapItemCategory(item),
       icon_url: `${baseUrl}/img/item/${id}.png`,
-      gold_cost: Number(item.gold?.total ?? 0),
-    }));
+      gold_cost: goldCost,
+      _purchasable: purchasable,
+      _hasRecipe:
+        (Array.isArray(item.from) && item.from.length > 0) ||
+        (Array.isArray(item.into) && item.into.length > 0),
+    };
+
+    const key = candidate.name.toLowerCase();
+    const existing = dedupedByName.get(key);
+    dedupedByName.set(
+      key,
+      existing ? pickBetterItem(existing, candidate) : candidate,
+    );
+  }
+
+  const itemRows = Array.from(dedupedByName.values()).map(
+    ({ _purchasable, _hasRecipe, ...row }) => row,
+  );
   await upsertInChunks("items", itemRows);
 
   // 3. Champions + Abilities
@@ -193,6 +228,18 @@ async function main() {
   await upsertInChunks("abilities", abilityRows);
 
   console.log("Klaar met seeden.");
+}
+
+function mapChampionRole(tags = []) {
+  const list = Array.isArray(tags) ? tags : [];
+
+  if (list.includes("Tank")) return "Tank";
+  if (list.includes("Mage")) return "Mage";
+  if (list.includes("Assassin")) return "Assassin";
+  if (list.includes("Marksman")) return "Assassin";
+  if (list.includes("Support")) return "Mage";
+  if (list.includes("Fighter")) return "Tank";
+  return "Tank";
 }
 
 main().catch((err) => {
