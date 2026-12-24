@@ -33,12 +33,17 @@ function BuildDetailSkeleton() {
   return (
     <ScrollView contentContainerStyle={styles.content} scrollEnabled={false}>
       <View style={styles.headerCard}>
-        <View style={styles.headerRow}>
-          <HextechSkeleton width="62%" height={22} radius={6} />
-          <HextechSkeleton width={76} height={22} radius={6} />
+        <View style={styles.headerTopRow}>
+          <HextechSkeleton width={56} height={56} radius={10} />
+          <View style={{ flex: 1, gap: 6 }}>
+            <View style={styles.headerRow}>
+              <HextechSkeleton width="62%" height={22} radius={6} />
+              <HextechSkeleton width={76} height={22} radius={6} />
+            </View>
+            <HextechSkeleton width="36%" height={14} radius={6} />
+            <HextechSkeleton width="46%" height={12} radius={6} />
+          </View>
         </View>
-        <HextechSkeleton width="36%" height={14} radius={6} />
-        <HextechSkeleton width="46%" height={12} radius={6} />
       </View>
 
       <View style={styles.sectionCard}>
@@ -87,6 +92,9 @@ export default function BuildDetailScreen() {
   const { isBuildFavorite, toggleFavoriteBuild } = useFavorites();
 
   const [build, setBuild] = useState<Build | null>(null);
+  const [championImageUrl, setChampionImageUrl] = useState<string | undefined>(
+    undefined,
+  );
   const [items, setItems] = useState<Item[]>([]);
   const [rune, setRune] = useState<Rune | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -95,10 +103,40 @@ export default function BuildDetailScreen() {
   useEffect(() => {
     let isMounted = true;
 
+    async function loadChampionImage(targetBuild: Build) {
+      if (targetBuild.championId) {
+        const { data: byId } = await supabase
+          .from("champions")
+          .select("image_url")
+          .eq("id", targetBuild.championId)
+          .maybeSingle();
+
+        if (byId?.image_url) {
+          return String(byId.image_url);
+        }
+      }
+
+      const cleanName = targetBuild.championName?.trim();
+      if (cleanName) {
+        const { data: byName } = await supabase
+          .from("champions")
+          .select("image_url")
+          .ilike("name", cleanName)
+          .maybeSingle();
+
+        if (byName?.image_url) {
+          return String(byName.image_url);
+        }
+      }
+
+      return undefined;
+    }
+
     async function loadBuildDetail() {
       if (!id) return;
       try {
         setIsLoading(true);
+        setChampionImageUrl(undefined);
 
         let resolvedBuild = await findLocalBuildById(id, user?.id);
 
@@ -112,6 +150,12 @@ export default function BuildDetailScreen() {
         }
 
         setBuild(resolvedBuild);
+
+        void loadChampionImage(resolvedBuild).then((url) => {
+          if (isMounted && url) {
+            setChampionImageUrl(url);
+          }
+        });
 
         if (resolvedBuild.itemIds.length > 0) {
           const { data: itemRows } = await supabase
@@ -309,28 +353,44 @@ export default function BuildDetailScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.headerCard}>
-          <View style={styles.headerRow}>
-            <Text style={styles.title}>{build.title}</Text>
-            <View
-              style={[
-                styles.badge,
-                build.isPublic ? styles.badgePublic : styles.badgePrivate,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.badgeText,
-                  build.isPublic
-                    ? styles.badgeTextPublic
-                    : styles.badgeTextPrivate,
-                ]}
-              >
-                {build.isPublic ? "COMMUNITY" : "PRIVÉ"}
-              </Text>
+          <View style={styles.headerTopRow}>
+            <HextechIconFrame
+              uri={championImageUrl}
+              size={56}
+              accent={build.isPublic ? "cyan" : "gold"}
+              fallback={
+                <Ionicons
+                  name={build.isPublic ? "flash" : "shield"}
+                  size={24}
+                  color={build.isPublic ? colors.cyan : colors.gold}
+                />
+              }
+            />
+            <View style={styles.headerMeta}>
+              <View style={styles.headerRow}>
+                <Text style={styles.title}>{build.title}</Text>
+                <View
+                  style={[
+                    styles.badge,
+                    build.isPublic ? styles.badgePublic : styles.badgePrivate,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.badgeText,
+                      build.isPublic
+                        ? styles.badgeTextPublic
+                        : styles.badgeTextPrivate,
+                    ]}
+                  >
+                    {build.isPublic ? "COMMUNITY" : "PRIVÉ"}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.subtitle}>{build.championName}</Text>
+              <Text style={styles.authorMeta}>Gemaakt door @{authorLabel}</Text>
             </View>
           </View>
-          <Text style={styles.subtitle}>{build.championName}</Text>
-          <Text style={styles.authorMeta}>Gemaakt door @{authorLabel}</Text>
         </View>
 
         <View style={styles.sectionCard}>
@@ -482,6 +542,14 @@ const styles = StyleSheet.create({
     borderColor: colors.borderGold,
     borderRadius: radius.md,
     padding: 16,
+  },
+  headerTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  headerMeta: {
+    flex: 1,
     gap: 4,
   },
   headerRow: {

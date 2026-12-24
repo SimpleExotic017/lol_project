@@ -38,16 +38,60 @@ import {
 
 const { colors, radius } = HextechTheme;
 
+function isPlaceholderName(value?: string | null): boolean {
+  const clean = value?.trim().toLowerCase();
+  return !clean || clean === "username" || clean === "summoner";
+}
+
+function getMetadataUserName(user: any): string {
+  const meta = (user?.user_metadata ?? {}) as Record<string, any>;
+  const raw =
+    meta.full_name ??
+    meta.name ??
+    meta.preferred_username ??
+    meta.user_name ??
+    meta.custom_claims?.global_name;
+  if (typeof raw === "string" && !isPlaceholderName(raw)) {
+    return raw.trim();
+  }
+  const emailPrefix = user?.email?.split("@")[0]?.trim();
+  if (emailPrefix && !isPlaceholderName(emailPrefix)) {
+    return emailPrefix;
+  }
+  return "Speler";
+}
+
+async function resolveCurrentUserAuthorName(user: any): Promise<string> {
+  if (!user?.id) return "Speler";
+  try {
+    const remoteProfile = await fetchProfile(user.id);
+    if (
+      remoteProfile?.summonerName &&
+      !isPlaceholderName(remoteProfile.summonerName)
+    ) {
+      return remoteProfile.summonerName.trim();
+    }
+  } catch {
+    // Fallback naar metadata/e-mail
+  }
+  return getMetadataUserName(user);
+}
+
 function BuildDetailSkeleton() {
   return (
     <ScrollView contentContainerStyle={styles.content} scrollEnabled={false}>
       <View style={styles.headerCard}>
-        <View style={styles.headerRow}>
-          <HextechSkeleton width="62%" height={22} radius={6} />
-          <HextechSkeleton width={76} height={22} radius={6} />
+        <View style={styles.headerTopRow}>
+          <HextechSkeleton width={56} height={56} radius={10} />
+          <View style={{ flex: 1, gap: 6 }}>
+            <View style={styles.headerRow}>
+              <HextechSkeleton width="62%" height={22} radius={6} />
+              <HextechSkeleton width={76} height={22} radius={6} />
+            </View>
+            <HextechSkeleton width="36%" height={14} radius={6} />
+            <HextechSkeleton width="46%" height={12} radius={6} />
+          </View>
         </View>
-        <HextechSkeleton width="36%" height={14} radius={6} />
-        <HextechSkeleton width="46%" height={12} radius={6} />
       </View>
 
       <View style={styles.sectionCard}>
@@ -105,6 +149,9 @@ export default function BuildDetailScreen() {
     useFavorites();
 
   const [build, setBuild] = useState<Build | null>(null);
+  const [championImageUrl, setChampionImageUrl] = useState<string | undefined>(
+    undefined,
+  );
   const [items, setItems] = useState<Item[]>([]);
   const [rune, setRune] = useState<Rune | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -115,15 +162,37 @@ export default function BuildDetailScreen() {
     let isMounted = true;
 
     async function syncAuthorNameInBackground(loadedBuild: Build) {
+      if (!loadedBuild.isPublic) {
+        if (!user?.id) return;
+        const resolvedName = await resolveCurrentUserAuthorName(user);
+        if (!isMounted || isPlaceholderName(resolvedName)) return;
+        if (loadedBuild.authorName?.trim() === resolvedName) return;
+
+        const updatedPrivate: Build = {
+          ...loadedBuild,
+          authorId: loadedBuild.authorId ?? user.id,
+          authorName: resolvedName,
+        };
+
+        setBuild((prev) =>
+          prev && prev.id === updatedPrivate.id ? updatedPrivate : prev,
+        );
+        await upsertPrivateBuild(updatedPrivate).catch(() => {});
+        await updateLocalFavoriteBuildIfPresent(updatedPrivate, user.id).catch(
+          () => {},
+        );
+        return;
+      }
+
       const authorId = loadedBuild.authorId;
-      if (!loadedBuild.isPublic || !authorId || authorId === "demo-user") {
+      if (!authorId || authorId === "demo-user") {
         return;
       }
 
       try {
         const remoteProfile = await fetchProfile(authorId);
         const remoteName = remoteProfile?.summonerName?.trim();
-        if (!remoteName || remoteName.toLowerCase() === "username") {
+        if (isPlaceholderName(remoteName)) {
           return;
         }
 
@@ -134,7 +203,7 @@ export default function BuildDetailScreen() {
 
         const updatedBuild: Build = {
           ...loadedBuild,
-          authorName: remoteName,
+          authorName: remoteName!,
         };
 
         if (isMounted) {
@@ -149,10 +218,40 @@ export default function BuildDetailScreen() {
       }
     }
 
+    async function loadChampionImage(targetBuild: Build) {
+      if (targetBuild.championId) {
+        const { data: byId } = await supabase
+          .from("champions")
+          .select("image_url")
+          .eq("id", targetBuild.championId)
+          .maybeSingle();
+
+        if (byId?.image_url) {
+          return String(byId.image_url);
+        }
+      }
+
+      const cleanName = targetBuild.championName?.trim();
+      if (cleanName) {
+        const { data: byName } = await supabase
+          .from("champions")
+          .select("image_url")
+          .ilike("name", cleanName)
+          .maybeSingle();
+
+        if (byName?.image_url) {
+          return String(byName.image_url);
+        }
+      }
+
+      return undefined;
+    }
+
     async function loadBuildDetail() {
       if (!id) return;
       try {
         setIsLoading(true);
+        setChampionImageUrl(undefined);
 
         let resolvedBuild = await findLocalBuildById(id, user?.id);
 
@@ -165,8 +264,24 @@ export default function BuildDetailScreen() {
           return;
         }
 
+        if (
+          !resolvedBuild.isPublic &&
+          resolvedBuild.authorId &&
+          user?.id &&
+          resolvedBuild.authorId !== user.id
+        ) {
+          setBuild(null);
+          return;
+        }
+
         setBuild(resolvedBuild);
         void syncAuthorNameInBackground(resolvedBuild);
+
+        void loadChampionImage(resolvedBuild).then((url) => {
+          if (isMounted && url) {
+            setChampionImageUrl(url);
+          }
+        });
 
         if (resolvedBuild.itemIds.length > 0) {
           const { data: itemRows } = await supabase
@@ -217,7 +332,7 @@ export default function BuildDetailScreen() {
     return () => {
       isMounted = false;
     };
-  }, [id, user?.id]);
+  }, [id, user]);
 
   const totalGoldCost = useMemo(() => {
     return items.reduce((sum, item) => sum + (item.goldCost || 0), 0);
@@ -232,15 +347,16 @@ export default function BuildDetailScreen() {
 
     try {
       setIsTogglingPublic(true);
+      const authorName = await resolveCurrentUserAuthorName(user);
 
       if (build.isPublic) {
-        // Community -> Privé
         await deletePublicBuild(build.id);
 
         const privateBuild: Build = {
           ...build,
           isPublic: false,
-          authorId: build.authorId ?? user.id,
+          authorId: user.id,
+          authorName,
         };
 
         await upsertPrivateBuild(privateBuild);
@@ -251,14 +367,6 @@ export default function BuildDetailScreen() {
           "De build is verwijderd van de community en staat nu privé.",
         );
       } else {
-        // Privé -> Community
-        const remoteProfile = await fetchProfile(user.id).catch(() => null);
-        const authorName =
-          remoteProfile?.summonerName?.trim() ||
-          build.authorName?.trim() ||
-          user.email?.split("@")[0] ||
-          "Summoner";
-
         const created = await createPublicBuild({
           title: build.title,
           championId: build.championId,
@@ -397,14 +505,16 @@ export default function BuildDetailScreen() {
   const isOwner = Boolean(
     user?.id && (!build.authorId || build.authorId === user.id),
   );
-  const canTogglePublic = Boolean(
-    user?.id && (!build.authorId || build.authorId === user.id),
-  );
-  const canDeletePublic = Boolean(
-    build.isPublic && user?.id && build.authorId === user.id,
-  );
+  const canTogglePublic = isOwner;
+  const canDeletePublic = Boolean(build.isPublic && isOwner);
   const canDeletePrivate = Boolean(!build.isPublic && isOwner);
-  const authorLabel = build.authorName || build.authorId || "Summoner";
+  const authorLabel = !build.isPublic
+    ? !isPlaceholderName(build.authorName)
+      ? build.authorName!
+      : user
+        ? getMetadataUserName(user)
+        : "Speler"
+    : build.authorName || "Summoner";
   const busy = isDeleting || isTogglingPublic;
   const hasOwnerActions =
     canTogglePublic || canDeletePublic || canDeletePrivate;
@@ -443,28 +553,44 @@ export default function BuildDetailScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.headerCard}>
-          <View style={styles.headerRow}>
-            <Text style={styles.title}>{build.title}</Text>
-            <View
-              style={[
-                styles.badge,
-                build.isPublic ? styles.badgePublic : styles.badgePrivate,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.badgeText,
-                  build.isPublic
-                    ? styles.badgeTextPublic
-                    : styles.badgeTextPrivate,
-                ]}
-              >
-                {build.isPublic ? "COMMUNITY" : "PRIVÉ"}
-              </Text>
+          <View style={styles.headerTopRow}>
+            <HextechIconFrame
+              uri={championImageUrl}
+              size={56}
+              accent={build.isPublic ? "cyan" : "gold"}
+              fallback={
+                <Ionicons
+                  name={build.isPublic ? "flash" : "shield"}
+                  size={24}
+                  color={build.isPublic ? colors.cyan : colors.gold}
+                />
+              }
+            />
+            <View style={styles.headerMeta}>
+              <View style={styles.headerRow}>
+                <Text style={styles.title}>{build.title}</Text>
+                <View
+                  style={[
+                    styles.badge,
+                    build.isPublic ? styles.badgePublic : styles.badgePrivate,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.badgeText,
+                      build.isPublic
+                        ? styles.badgeTextPublic
+                        : styles.badgeTextPrivate,
+                    ]}
+                  >
+                    {build.isPublic ? "COMMUNITY" : "PRIVÉ"}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.subtitle}>{build.championName}</Text>
+              <Text style={styles.authorMeta}>Gemaakt door @{authorLabel}</Text>
             </View>
           </View>
-          <Text style={styles.subtitle}>{build.championName}</Text>
-          <Text style={styles.authorMeta}>Gemaakt door @{authorLabel}</Text>
         </View>
 
         <View style={styles.sectionCard}>
@@ -656,6 +782,14 @@ const styles = StyleSheet.create({
     borderColor: colors.borderGold,
     borderRadius: radius.md,
     padding: 16,
+  },
+  headerTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  headerMeta: {
+    flex: 1,
     gap: 4,
   },
   headerRow: {

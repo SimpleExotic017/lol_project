@@ -9,7 +9,7 @@ import { loadFavoriteBuilds } from "@/storage/localStore";
 import type { Build, Champion } from "@/types/models";
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -97,6 +97,19 @@ export default function FavoritesScreen() {
       };
     }, [user?.id, authLoading]),
   );
+
+  const championImageLookup = useMemo(() => {
+    const byId: Record<string, string> = {};
+    const byName: Record<string, string> = {};
+
+    for (const champ of champions) {
+      if (!champ.imageUrl) continue;
+      if (champ.id) byId[champ.id] = champ.imageUrl;
+      if (champ.name) byName[champ.name.trim().toLowerCase()] = champ.imageUrl;
+    }
+
+    return { byId, byName };
+  }, [champions]);
 
   if (!authLoading && !user) {
     return (
@@ -231,46 +244,60 @@ export default function FavoritesScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          renderItem={({ item: build }) => (
-            <Pressable
-              style={({ pressed }) => [
-                styles.card,
-                pressed && styles.cardPressed,
-              ]}
-              onPress={() =>
-                router.push({
-                  pathname: "/(tabs)/builds/build/[id]",
-                  params: { id: build.id },
-                })
-              }
-            >
-              <HextechIconFrame
-                size={48}
-                accent="cyan"
-                fallback={
-                  <Ionicons name="flash" size={20} color={colors.cyan} />
-                }
-              />
-              <View style={styles.info}>
-                <Text style={styles.cardTitle}>{build.title}</Text>
-                <Text style={styles.cardSub}>
-                  {build.championName} •{" "}
-                  <Text style={styles.itemCount}>
-                    {build.itemIds.length}/6 items
-                  </Text>
-                </Text>
-              </View>
+          renderItem={({ item: build }) => {
+            const championImageUrl =
+              (build.championId &&
+                championImageLookup.byId[build.championId]) ||
+              (build.championName &&
+                championImageLookup.byName[
+                  build.championName.trim().toLowerCase()
+                ]) ||
+              undefined;
+
+            return (
               <Pressable
-                onPress={async () => {
-                  await toggleFavoriteBuild(build);
-                  setFavBuilds((prev) => prev.filter((b) => b.id !== build.id));
-                }}
-                hitSlop={8}
+                style={({ pressed }) => [
+                  styles.card,
+                  pressed && styles.cardPressed,
+                ]}
+                onPress={() =>
+                  router.push({
+                    pathname: "/(tabs)/builds/build/[id]",
+                    params: { id: build.id },
+                  })
+                }
               >
-                <Ionicons name="heart" size={20} color={colors.danger} />
+                <HextechIconFrame
+                  uri={championImageUrl}
+                  size={48}
+                  accent="cyan"
+                  fallback={
+                    <Ionicons name="flash" size={20} color={colors.cyan} />
+                  }
+                />
+                <View style={styles.info}>
+                  <Text style={styles.cardTitle}>{build.title}</Text>
+                  <Text style={styles.cardSub}>
+                    {build.championName} •{" "}
+                    <Text style={styles.itemCount}>
+                      {build.itemIds.length}/6 items
+                    </Text>
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={async () => {
+                    await toggleFavoriteBuild(build);
+                    setFavBuilds((prev) =>
+                      prev.filter((b) => b.id !== build.id),
+                    );
+                  }}
+                  hitSlop={8}
+                >
+                  <Ionicons name="heart" size={20} color={colors.danger} />
+                </Pressable>
               </Pressable>
-            </Pressable>
-          )}
+            );
+          }}
           ListEmptyComponent={
             <Text style={styles.emptyText}>
               Nog geen favoriete builds opgeslagen.

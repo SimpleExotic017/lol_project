@@ -20,6 +20,43 @@ const { colors, radius } = HextechTheme;
 
 type BuildTab = "community" | "private";
 
+type ChampionLookup = {
+  byId: Record<string, string>;
+  byName: Record<string, string>;
+};
+
+function resolveChampionImage(
+  build: Build,
+  lookup: ChampionLookup,
+): string | undefined {
+  if (build.championId && lookup.byId[build.championId]) {
+    return lookup.byId[build.championId];
+  }
+  const normalizedName = build.championName?.trim().toLowerCase();
+  if (normalizedName && lookup.byName[normalizedName]) {
+    return lookup.byName[normalizedName];
+  }
+  return undefined;
+}
+
+function getFallbackUserName(user: any): string {
+  const meta = (user?.user_metadata ?? {}) as Record<string, any>;
+  const metaName =
+    meta.full_name ??
+    meta.name ??
+    meta.preferred_username ??
+    meta.user_name ??
+    meta.custom_claims?.global_name;
+  if (typeof metaName === "string" && metaName.trim().length > 0) {
+    return metaName.trim();
+  }
+  const emailPrefix = user?.email?.split("@")[0]?.trim();
+  if (emailPrefix) {
+    return emailPrefix;
+  }
+  return "Speler";
+}
+
 function BuildsSkeletonList() {
   return (
     <View style={styles.listContent}>
@@ -71,6 +108,10 @@ export default function BuildsScreen() {
   const [publicBuilds, setPublicBuilds] = useState<Build[]>([]);
   const [privateBuilds, setPrivateBuilds] = useState<Build[]>([]);
   const [itemsById, setItemsById] = useState<Record<string, Item>>({});
+  const [championLookup, setChampionLookup] = useState<ChampionLookup>({
+    byId: {},
+    byName: {},
+  });
   const [isLoading, setIsLoading] = useState(true);
 
   useFocusEffect(
@@ -82,13 +123,18 @@ export default function BuildsScreen() {
         try {
           setIsLoading(true);
           const userId = user?.id;
-          const [loadedPublic, loadedPrivate, localFavs, itemRes] =
+          const [loadedPublic, loadedPrivate, localFavs, itemRes, champRes] =
             await Promise.all([
               fetchPublicBuilds(),
-              loadPrivateBuilds(),
+              userId ? loadPrivateBuilds() : Promise.resolve([]),
               userId ? loadFavoriteBuilds(userId) : Promise.resolve([]),
               supabase.from("items").select("id, name, icon_url, gold_cost"),
+              supabase.from("champions").select("id, name, image_url"),
             ]);
+
+          const ownedPrivateBuilds = userId
+            ? loadedPrivate.filter((b) => !b.authorId || b.authorId === userId)
+            : [];
 
           if (userId) {
             for (const pub of loadedPublic) {
@@ -109,10 +155,20 @@ export default function BuildsScreen() {
             };
           }
 
+          const byId: Record<string, string> = {};
+          const byName: Record<string, string> = {};
+          for (const row of champRes.data ?? []) {
+            const url = row.image_url ?? "";
+            if (!url) continue;
+            if (row.id) byId[String(row.id)] = url;
+            if (row.name) byName[String(row.name).trim().toLowerCase()] = url;
+          }
+
           if (isMounted) {
             setPublicBuilds(loadedPublic);
-            setPrivateBuilds(loadedPrivate);
+            setPrivateBuilds(ownedPrivateBuilds);
             setItemsById(map);
+            setChampionLookup({ byId, byName });
           }
         } catch (error) {
           console.error("Failed to load builds:", error);
@@ -132,6 +188,7 @@ export default function BuildsScreen() {
   );
 
   const activeBuilds = activeTab === "community" ? publicBuilds : privateBuilds;
+  const currentUserName = user ? getFallbackUserName(user) : "Summoner";
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
@@ -212,8 +269,17 @@ export default function BuildsScreen() {
           renderItem={({ item }) => {
             const favorite = isBuildFavorite(item.id);
             const isPublic = activeTab === "community" || item.isPublic;
-            const authorLabel = item.authorName || item.authorId || "Summoner";
+            const authorLabel = isPublic
+              ? item.authorName || "Summoner"
+              : user
+                ? item.authorName &&
+                  item.authorName.trim().toLowerCase() !== "username" &&
+                  item.authorName.trim().toLowerCase() !== "summoner"
+                  ? item.authorName
+                  : currentUserName
+                : item.authorName || "Summoner";
             const slots = Array.from({ length: 6 }, (_, i) => item.itemIds[i]);
+            const championImageUrl = resolveChampionImage(item, championLookup);
 
             return (
               <Pressable
@@ -230,6 +296,7 @@ export default function BuildsScreen() {
               >
                 <View style={styles.cardHeader}>
                   <HextechIconFrame
+                    uri={championImageUrl}
                     size={42}
                     accent={isPublic ? "cyan" : "gold"}
                     fallback={
@@ -315,7 +382,9 @@ export default function BuildsScreen() {
             <Text style={styles.emptyText}>
               {activeTab === "community"
                 ? "Nog geen community builds beschikbaar."
-                : "Nog geen privé builds opgeslagen."}
+                : user
+                  ? "Nog geen privé builds opgeslagen."
+                  : "Log in om je privé builds te bekijken."}
             </Text>
           }
         />

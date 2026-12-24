@@ -21,15 +21,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 const { colors, radius } = HextechTheme;
 
-const BASE_ROLES = [
-  "All",
-  "Fighter",
-  "Mage",
-  "Assassin",
-  "Marksman",
-  "Tank",
-  "Support",
-];
+const BASE_ROLES = ["All", "Mage", "Assassin", "Tank"];
 
 function ChampionsSkeletonList() {
   return (

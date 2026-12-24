@@ -5,11 +5,12 @@ import { supabase } from "@/lib/supabase";
 import type { Item } from "@/types/models";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -21,6 +22,62 @@ import {
 } from "react-native-safe-area-context";
 
 const { colors, radius } = HextechTheme;
+
+type StatFilter = "all" | "ad" | "ap" | "defense";
+
+const STAT_FILTERS: { key: StatFilter; label: string }[] = [
+  { key: "all", label: "Alle" },
+  { key: "ad", label: "AD" },
+  { key: "ap", label: "AP" },
+  { key: "defense", label: "Armor / MR" },
+];
+
+function matchesStatFilter(item: Item, filter: StatFilter): boolean {
+  if (filter === "all") return true;
+
+  const category = (item.category ?? "").toLowerCase();
+  const stats = (item.statsSummary ?? "").toLowerCase();
+
+  if (filter === "ad") {
+    return (
+      category.includes("attack") ||
+      category.includes("ad") ||
+      category.includes("damage") ||
+      stats.includes("attack damage") ||
+      /\b\d+\s*ad\b/.test(stats) ||
+      stats.includes("lethality") ||
+      stats.includes("crit")
+    );
+  }
+
+  if (filter === "ap") {
+    return (
+      category.includes("magic") ||
+      category.includes("ap") ||
+      category.includes("ability") ||
+      stats.includes("ability power") ||
+      /\b\d+\s*ap\b/.test(stats) ||
+      stats.includes("magic pen") ||
+      stats.includes("mana")
+    );
+  }
+
+  if (filter === "defense") {
+    return (
+      category.includes("defense") ||
+      category.includes("tank") ||
+      category.includes("armor") ||
+      category.includes("resist") ||
+      stats.includes("armor") ||
+      stats.includes("magic resist") ||
+      /\b\d+\s*mr\b/.test(stats) ||
+      stats.includes("health") ||
+      /\b\d+\s*hp\b/.test(stats)
+    );
+  }
+
+  return true;
+}
 
 function formatGoldCost(goldCost?: number | null): string {
   if (!goldCost || goldCost <= 0) return "— g";
@@ -34,6 +91,7 @@ export default function ItemPickerModal() {
 
   const [items, setItems] = useState<Item[]>([]);
   const [query, setQuery] = useState("");
+  const [selectedFilter, setSelectedFilter] = useState<StatFilter>("all");
   const [selectedIds, setSelectedIds] = useState<string[]>(draft.itemIds);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -72,13 +130,16 @@ export default function ItemPickerModal() {
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (item) =>
+    return items.filter((item) => {
+      const matchesFilter = matchesStatFilter(item, selectedFilter);
+      const matchesQuery =
+        !q ||
         item.name.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q),
-    );
-  }, [items, query]);
+        item.category.toLowerCase().includes(q) ||
+        (item.statsSummary ?? "").toLowerCase().includes(q);
+      return matchesFilter && matchesQuery;
+    });
+  }, [items, query, selectedFilter]);
 
   const totalSelectedGold = useMemo(() => {
     return selectedIds.reduce((sum, id) => {
@@ -111,7 +172,8 @@ export default function ItemPickerModal() {
       <View style={styles.container}>
         <View style={styles.topRow}>
           <Text style={styles.subtitle}>
-            Geselecteerd: <Text style={styles.count}>{selectedIds.length}/6</Text>
+            Geselecteerd:{" "}
+            <Text style={styles.count}>{selectedIds.length}/6</Text>
             {totalSelectedGold > 0 ? (
               <Text style={styles.totalGold}> • {totalSelectedGold}g</Text>
             ) : null}
@@ -132,6 +194,43 @@ export default function ItemPickerModal() {
             placeholderTextColor={colors.textSecondary}
             style={styles.searchInput}
           />
+          {query.length > 0 ? (
+            <Pressable onPress={() => setQuery("")} hitSlop={8}>
+              <Ionicons
+                name="close-circle"
+                size={18}
+                color={colors.textSecondary}
+              />
+            </Pressable>
+          ) : null}
+        </View>
+
+        <View style={styles.filterWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}
+          >
+            {STAT_FILTERS.map((filter) => {
+              const active = filter.key === selectedFilter;
+              return (
+                <Pressable
+                  key={filter.key}
+                  onPress={() => setSelectedFilter(filter.key)}
+                  style={[styles.filterChip, active && styles.filterChipActive]}
+                >
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      active && styles.filterChipTextActive,
+                    ]}
+                  >
+                    {filter.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
         </View>
 
         {isLoading ? (
@@ -175,7 +274,9 @@ export default function ItemPickerModal() {
               );
             }}
             ListEmptyComponent={
-              <Text style={styles.emptyText}>Geen items gevonden.</Text>
+              <Text style={styles.emptyText}>
+                Geen items gevonden voor deze filter.
+              </Text>
             }
           />
         )}
@@ -239,12 +340,39 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    marginBottom: 12,
+    marginBottom: 10,
   },
   searchInput: {
     flex: 1,
     color: colors.text,
     fontSize: 15,
+  },
+  filterWrap: {
+    marginBottom: 12,
+  },
+  filterRow: {
+    gap: 8,
+  },
+  filterChip: {
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.borderGold,
+    borderRadius: radius.sm,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  filterChipActive: {
+    backgroundColor: colors.cyan,
+    borderColor: colors.cyan,
+  },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.text,
+  },
+  filterChipTextActive: {
+    color: colors.textDark,
+    fontWeight: "800",
   },
   center: {
     flex: 1,

@@ -260,16 +260,24 @@ export default function ProfileScreen() {
   useFocusEffect(
     useCallback(() => {
       let isMounted = true;
-      if (!user) return;
+      if (!user?.id) {
+        setPrivateBuilds([]);
+        return;
+      }
+
+      const userId = user.id;
       loadPrivateBuilds().then((builds) => {
         if (isMounted) {
-          setPrivateBuilds(builds);
+          setPrivateBuilds(
+            builds.filter((b) => !b.authorId || b.authorId === userId),
+          );
         }
       });
+
       return () => {
         isMounted = false;
       };
-    }, [user]),
+    }, [user?.id]),
   );
 
   async function handlePickAvatar() {
@@ -353,7 +361,6 @@ export default function ProfileScreen() {
       region: next.region,
       biometricsEnabled: next.biometricsEnabled,
       notificationsEnabled: next.notificationsEnabled,
-      darkModeEnabled: next.darkModeEnabled,
     };
 
     setPrefs(next);
@@ -419,7 +426,6 @@ export default function ProfileScreen() {
         region: next.region,
         biometricsEnabled: enabled,
         notificationsEnabled: next.notificationsEnabled,
-        darkModeEnabled: next.darkModeEnabled,
       };
 
       setPrefs(next);
@@ -463,17 +469,6 @@ export default function ProfileScreen() {
     );
     setPrefs(next);
     setProfile((prev) => ({ ...prev, notificationsEnabled: enabled }));
-  }
-
-  async function handleToggleDarkMode(enabled: boolean) {
-    if (!user) return;
-
-    const next = await saveProfilePreferences(
-      { darkModeEnabled: enabled },
-      user.id,
-    );
-    setPrefs(next);
-    setProfile((prev) => ({ ...prev, darkModeEnabled: enabled }));
   }
 
   async function handleSignOut() {
@@ -640,22 +635,6 @@ export default function ProfileScreen() {
                   thumbColor={
                     prefs.notificationsEnabled ? colors.cyan : colors.gold
                   }
-                />
-              </View>
-
-              <View style={styles.settingRow}>
-                <View style={styles.settingLeft}>
-                  <Ionicons name="moon-outline" size={20} color={colors.gold} />
-                  <Text style={styles.settingText}>Dark Mode voorkeur</Text>
-                </View>
-                <Switch
-                  value={prefs.darkModeEnabled}
-                  onValueChange={(v) => void handleToggleDarkMode(v)}
-                  trackColor={{
-                    false: colors.bgElevated,
-                    true: colors.cyanDark,
-                  }}
-                  thumbColor={prefs.darkModeEnabled ? colors.cyan : colors.gold}
                 />
               </View>
             </View>
