@@ -95,6 +95,50 @@ function mapBuildRow(row: any): Build {
   };
 }
 
+/**
+ * Verrijkt een lijst met builds door voor elke unieke authorId de meest actuele
+ * summoner_name op te halen uit de 'profiles' tabel.
+ */
+async function enrichBuildsWithLiveAuthorNames(
+  builds: Build[],
+): Promise<Build[]> {
+  const authorIds = Array.from(
+    new Set(
+      builds
+        .map((b) => b.authorId)
+        .filter((id): id is string => Boolean(id && id !== "demo-user")),
+    ),
+  );
+
+  if (authorIds.length === 0) return builds;
+
+  try {
+    const { data: profilesData, error } = await supabase
+      .from("profiles")
+      .select("id, summoner_name")
+      .in("id", authorIds);
+
+    if (error || !profilesData) return builds;
+
+    const nameMap: Record<string, string> = {};
+    for (const p of profilesData) {
+      const sName = p.summoner_name?.trim();
+      if (sName && sName.toLowerCase() !== "username") {
+        nameMap[String(p.id)] = sName;
+      }
+    }
+
+    return builds.map((b) => {
+      if (b.authorId && nameMap[b.authorId]) {
+        return { ...b, authorName: nameMap[b.authorId] };
+      }
+      return b;
+    });
+  } catch {
+    return builds;
+  }
+}
+
 function isMissingColumnError(error: any): boolean {
   const msg = String(error?.message ?? "").toLowerCase();
   return (
@@ -134,7 +178,8 @@ export async function fetchPublicBuilds(): Promise<Build[]> {
 
   if (error) throw error;
 
-  return (data ?? []).map(mapBuildRow);
+  const rawBuilds = (data ?? []).map(mapBuildRow);
+  return enrichBuildsWithLiveAuthorNames(rawBuilds);
 }
 
 export async function fetchBuildById(buildId: string): Promise<Build | null> {
@@ -147,8 +192,11 @@ export async function fetchBuildById(buildId: string): Promise<Build | null> {
     .maybeSingle();
 
   if (error) throw error;
+  if (!data) return null;
 
-  return data ? mapBuildRow(data) : null;
+  const mapped = mapBuildRow(data);
+  const [enriched] = await enrichBuildsWithLiveAuthorNames([mapped]);
+  return enriched;
 }
 
 export async function createPublicBuild(
@@ -157,7 +205,33 @@ export async function createPublicBuild(
   assertSupabaseConfigured();
 
   const { data: authData } = await supabase.auth.getUser();
-  const resolvedAuthorId = authData.user?.id ?? build.authorId ?? "demo-user";
+  const authUser = authData.user;
+  const resolvedAuthorId = authUser?.id ?? build.authorId ?? "demo-user";
+
+  let resolvedAuthorName = build.authorName?.trim() || "";
+  if (!resolvedAuthorName || resolvedAuthorName.toLowerCase() === "username") {
+    if (authUser?.id) {
+      const remoteProfile = await fetchProfile(authUser.id).catch(() => null);
+      const remoteName = remoteProfile?.summonerName?.trim();
+      if (remoteName && remoteName.toLowerCase() !== "username") {
+        resolvedAuthorName = remoteName;
+      }
+    }
+  }
+
+  if (!resolvedAuthorName || resolvedAuthorName.toLowerCase() === "username") {
+    const meta = (authUser?.user_metadata ?? {}) as Record<string, any>;
+    const metaName =
+      meta.full_name ??
+      meta.name ??
+      meta.preferred_username ??
+      meta.user_name ??
+      authUser?.email?.split("@")[0];
+    resolvedAuthorName =
+      typeof metaName === "string" && metaName.trim().length > 0
+        ? metaName.trim()
+        : "Summoner";
+  }
 
   const fullPayload: Record<string, any> = {
     title: build.title,
@@ -168,7 +242,7 @@ export async function createPublicBuild(
     rune_id: build.runeId,
     spells: build.spells,
     author_id: resolvedAuthorId,
-    author_name: build.authorName ?? "username",
+    author_name: resolvedAuthorName,
   };
 
   let { data, error } = await supabase
@@ -201,15 +275,49 @@ export async function createPublicBuild(
 
   if (error) throw error;
 
-  return mapBuildRow(data);
+  const mapped = mapBuildRow(data);
+  const [enriched] = await enrichBuildsWithLiveAuthorNames([mapped]);
+  return enriched;
 }
 
 export async function deletePublicBuild(buildId: string): Promise<void> {
   assertSupabaseConfigured();
 
-  const { error } = await supabase.from("builds").delete().eq("id", buildId);
+  const { data: authData } = await supabase.auth.getUser();
+  const authUserId = authData.user?.id;
 
+  let query = supabase.from("builds").delete().eq("id", buildId);
+  if (authUserId) {
+    query = query.eq("author_id", authUserId);
+  }
+
+  const { data, error } = await query.select("id");
   if (error) throw error;
+
+  if (!data || data.length === 0) {
+    throw new Error(
+      "Geen build verwijderd. Controleer of je de auteur bent en of je Supabase DELETE RLS-policy dit toestaat.",
+    );
+  }
+}
+
+export async function updatePublicBuildsAuthorName(
+  authorId: string,
+  authorName: string,
+): Promise<void> {
+  assertSupabaseConfigured();
+
+  const trimmed = authorName.trim();
+  if (!authorId || !trimmed || trimmed.toLowerCase() === "username") return;
+
+  const { error } = await supabase
+    .from("builds")
+    .update({ author_name: trimmed })
+    .eq("author_id", authorId);
+
+  if (error && !isMissingColumnError(error)) {
+    throw error;
+  }
 }
 
 export async function fetchProfile(profileId: string): Promise<Profile | null> {

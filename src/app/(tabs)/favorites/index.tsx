@@ -58,17 +58,25 @@ export default function FavoritesScreen() {
     useCallback(() => {
       let isMounted = true;
 
-      if (!user) {
+      if (authLoading) {
+        return;
+      }
+
+      if (!user?.id) {
+        setChampions([]);
+        setFavBuilds([]);
         setIsLoading(false);
         return;
       }
+
+      const userId = user.id;
 
       async function loadData() {
         try {
           setIsLoading(true);
           const [champs, localFavBuilds] = await Promise.all([
             fetchChampions(),
-            loadFavoriteBuilds(),
+            loadFavoriteBuilds(userId),
           ]);
           if (isMounted) {
             setChampions(champs);
@@ -83,11 +91,11 @@ export default function FavoritesScreen() {
         }
       }
 
-      loadData();
+      void loadData();
       return () => {
         isMounted = false;
       };
-    }, [user]),
+    }, [user?.id, authLoading]),
   );
 
   if (!authLoading && !user) {

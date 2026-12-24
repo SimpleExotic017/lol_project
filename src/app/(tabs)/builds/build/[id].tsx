@@ -1,12 +1,22 @@
 import { HextechIconFrame } from "@/components/HextechIconFrame";
 import { HextechSkeleton } from "@/components/HextechSkeleton";
 import { HextechTheme } from "@/constants/theme";
+import { useAuth } from "@/context/AuthContext";
 import { useFavorites } from "@/context/FavotiesContext";
-import { deletePublicBuild, fetchBuildById, supabase } from "@/lib/supabase";
+import {
+  createPublicBuild,
+  deletePublicBuild,
+  fetchBuildById,
+  fetchProfile,
+  supabase,
+} from "@/lib/supabase";
 import {
   findLocalBuildById,
   loadPrivateBuilds,
+  removePrivateBuild,
   savePrivateBuilds,
+  updateLocalFavoriteBuildIfPresent,
+  upsertPrivateBuild,
 } from "@/storage/localStore";
 import type { Build, Item, Rune } from "@/types/models";
 import { Ionicons } from "@expo/vector-icons";
@@ -27,7 +37,6 @@ import {
 } from "react-native-safe-area-context";
 
 const { colors, radius } = HextechTheme;
-const CURRENT_USER_ID = "demo-user";
 
 function BuildDetailSkeleton() {
   return (
@@ -79,30 +88,76 @@ function BuildDetailSkeleton() {
   );
 }
 
+function showMessage(title: string, message: string) {
+  if (Platform.OS === "web") {
+    window.alert(`${title}: ${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+}
+
 export default function BuildDetailScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { isBuildFavorite, toggleFavoriteBuild } = useFavorites();
+  const { user, requireAuth } = useAuth();
+  const { isBuildFavorite, toggleFavoriteBuild, replaceFavoriteBuildId } =
+    useFavorites();
 
   const [build, setBuild] = useState<Build | null>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [rune, setRune] = useState<Rune | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isTogglingPublic, setIsTogglingPublic] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
+
+    async function syncAuthorNameInBackground(loadedBuild: Build) {
+      const authorId = loadedBuild.authorId;
+      if (!loadedBuild.isPublic || !authorId || authorId === "demo-user") {
+        return;
+      }
+
+      try {
+        const remoteProfile = await fetchProfile(authorId);
+        const remoteName = remoteProfile?.summonerName?.trim();
+        if (!remoteName || remoteName.toLowerCase() === "username") {
+          return;
+        }
+
+        const currentName = loadedBuild.authorName?.trim();
+        if (currentName === remoteName) {
+          return;
+        }
+
+        const updatedBuild: Build = {
+          ...loadedBuild,
+          authorName: remoteName,
+        };
+
+        if (isMounted) {
+          setBuild((prev) =>
+            prev && prev.id === updatedBuild.id ? updatedBuild : prev,
+          );
+        }
+
+        await updateLocalFavoriteBuildIfPresent(updatedBuild, user?.id);
+      } catch {
+        // Offline of RLS-blokkade: lokale build blijft gewoon staan
+      }
+    }
 
     async function loadBuildDetail() {
       if (!id) return;
       try {
         setIsLoading(true);
 
-        let resolvedBuild = await findLocalBuildById(id);
+        let resolvedBuild = await findLocalBuildById(id, user?.id);
 
         if (!resolvedBuild) {
-          resolvedBuild = await fetchBuildById(id);
+          resolvedBuild = await fetchBuildById(id).catch(() => null);
         }
 
         if (!isMounted || !resolvedBuild) {
@@ -111,6 +166,7 @@ export default function BuildDetailScreen() {
         }
 
         setBuild(resolvedBuild);
+        void syncAuthorNameInBackground(resolvedBuild);
 
         if (resolvedBuild.itemIds.length > 0) {
           const { data: itemRows } = await supabase
@@ -157,15 +213,91 @@ export default function BuildDetailScreen() {
       }
     }
 
-    loadBuildDetail();
+    void loadBuildDetail();
     return () => {
       isMounted = false;
     };
-  }, [id]);
+  }, [id, user?.id]);
 
   const totalGoldCost = useMemo(() => {
     return items.reduce((sum, item) => sum + (item.goldCost || 0), 0);
   }, [items]);
+
+  async function executeTogglePublic() {
+    if (!build) return;
+    if (!requireAuth(`/(tabs)/builds/build/${build.id}`)) return;
+    if (!user?.id) return;
+
+    const previousId = build.id;
+
+    try {
+      setIsTogglingPublic(true);
+
+      if (build.isPublic) {
+        // Community -> Privé
+        await deletePublicBuild(build.id);
+
+        const privateBuild: Build = {
+          ...build,
+          isPublic: false,
+          authorId: build.authorId ?? user.id,
+        };
+
+        await upsertPrivateBuild(privateBuild);
+        await updateLocalFavoriteBuildIfPresent(privateBuild, user.id);
+        setBuild(privateBuild);
+        showMessage(
+          "Privé gemaakt",
+          "De build is verwijderd van de community en staat nu privé.",
+        );
+      } else {
+        // Privé -> Community
+        const remoteProfile = await fetchProfile(user.id).catch(() => null);
+        const authorName =
+          remoteProfile?.summonerName?.trim() ||
+          build.authorName?.trim() ||
+          user.email?.split("@")[0] ||
+          "Summoner";
+
+        const created = await createPublicBuild({
+          title: build.title,
+          championId: build.championId,
+          championName: build.championName,
+          isPublic: true,
+          itemIds: build.itemIds,
+          runeId: build.runeId,
+          spells: build.spells,
+          authorId: user.id,
+          authorName,
+        });
+
+        await removePrivateBuild(previousId);
+        await replaceFavoriteBuildId(previousId, created);
+        setBuild(created);
+
+        if (created.id !== previousId) {
+          router.replace({
+            pathname: "/(tabs)/builds/build/[id]",
+            params: { id: created.id },
+          });
+        }
+
+        showMessage(
+          "Gepubliceerd",
+          "De build is nu zichtbaar voor de community.",
+        );
+      }
+    } catch (error: any) {
+      console.error("Failed to toggle build visibility:", error);
+      showMessage(
+        "Fout bij wijzigen",
+        error?.message ||
+          "Kon de zichtbaarheid van de build niet aanpassen (controleer je verbinding en RLS-policies).",
+      );
+    } finally {
+      setIsTogglingPublic(false);
+    }
+  }
 
   async function executeRemoveFromCommunity() {
     if (!build) return;
@@ -175,12 +307,10 @@ export default function BuildDetailScreen() {
       router.replace("/(tabs)/builds");
     } catch (error: any) {
       console.error("Failed to delete public build:", error);
-      if (Platform.OS !== "web") {
-        Alert.alert(
-          "Fout bij verwijderen",
-          error?.message || "Kon de build niet van de community verwijderen.",
-        );
-      }
+      showMessage(
+        "Fout bij verwijderen",
+        error?.message || "Kon de build niet van de community verwijderen.",
+      );
     } finally {
       setIsDeleting(false);
     }
@@ -264,9 +394,20 @@ export default function BuildDetailScreen() {
   }
 
   const favorite = isBuildFavorite(build.id);
-  const canDeletePublic = build.isPublic && build.authorId === CURRENT_USER_ID;
-  const canDeletePrivate = !build.isPublic;
+  const isOwner = Boolean(
+    user?.id && (!build.authorId || build.authorId === user.id),
+  );
+  const canTogglePublic = Boolean(
+    user?.id && (!build.authorId || build.authorId === user.id),
+  );
+  const canDeletePublic = Boolean(
+    build.isPublic && user?.id && build.authorId === user.id,
+  );
+  const canDeletePrivate = Boolean(!build.isPublic && isOwner);
   const authorLabel = build.authorName || build.authorId || "Summoner";
+  const busy = isDeleting || isTogglingPublic;
+  const hasOwnerActions =
+    canTogglePublic || canDeletePublic || canDeletePrivate;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
@@ -277,7 +418,10 @@ export default function BuildDetailScreen() {
         </Pressable>
 
         <Pressable
-          onPress={() => void toggleFavoriteBuild(build)}
+          onPress={() => {
+            if (!requireAuth(`/(tabs)/builds/build/${build.id}`)) return;
+            void toggleFavoriteBuild(build);
+          }}
           style={styles.favBtn}
         >
           <Ionicons
@@ -399,21 +543,61 @@ export default function BuildDetailScreen() {
           </View>
         </View>
 
-        {canDeletePublic || canDeletePrivate ? (
-          <Pressable
-            style={[styles.deleteBtn, isDeleting && styles.disabled]}
-            onPress={handleDeletePress}
-            disabled={isDeleting}
-          >
-            <Ionicons name="trash-outline" size={18} color={colors.text} />
-            <Text style={styles.deleteBtnText}>
-              {isDeleting
-                ? "Verwijderen..."
-                : canDeletePublic
-                  ? "Verwijder van Community"
-                  : "Verwijder Privé Build"}
-            </Text>
-          </Pressable>
+        {hasOwnerActions ? (
+          <View style={styles.ownerActions}>
+            {canTogglePublic ? (
+              <Pressable
+                style={[
+                  styles.togglePublicBtn,
+                  build.isPublic
+                    ? styles.toggleToPrivateBtn
+                    : styles.toggleToPublicBtn,
+                  busy && styles.disabled,
+                ]}
+                onPress={() => void executeTogglePublic()}
+                disabled={busy}
+              >
+                <Ionicons
+                  name={
+                    build.isPublic ? "lock-closed-outline" : "globe-outline"
+                  }
+                  size={18}
+                  color={build.isPublic ? colors.gold : colors.textDark}
+                />
+                <Text
+                  style={[
+                    styles.togglePublicText,
+                    build.isPublic
+                      ? styles.toggleToPrivateText
+                      : styles.toggleToPublicText,
+                  ]}
+                >
+                  {isTogglingPublic
+                    ? "Bezig met bijwerken..."
+                    : build.isPublic
+                      ? "Maak Privé (verwijder van Community)"
+                      : "Publiceer naar Community"}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {canDeletePublic || canDeletePrivate ? (
+              <Pressable
+                style={[styles.deleteBtn, busy && styles.disabled]}
+                onPress={handleDeletePress}
+                disabled={busy}
+              >
+                <Ionicons name="trash-outline" size={18} color={colors.text} />
+                <Text style={styles.deleteBtnText}>
+                  {isDeleting
+                    ? "Verwijderen..."
+                    : canDeletePublic
+                      ? "Verwijder van Community"
+                      : "Verwijder Privé Build"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         ) : null}
       </ScrollView>
     </SafeAreaView>
@@ -592,6 +776,37 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     fontSize: 13,
   },
+  ownerActions: {
+    gap: 10,
+    marginTop: 4,
+  },
+  togglePublicBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    borderRadius: radius.md,
+    paddingVertical: 13,
+    borderWidth: 1,
+  },
+  toggleToPublicBtn: {
+    backgroundColor: colors.cyan,
+    borderColor: colors.cyan,
+  },
+  toggleToPrivateBtn: {
+    backgroundColor: colors.bgElevated,
+    borderColor: colors.borderGold,
+  },
+  togglePublicText: {
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  toggleToPublicText: {
+    color: colors.textDark,
+  },
+  toggleToPrivateText: {
+    color: colors.gold,
+  },
   deleteBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -602,7 +817,6 @@ const styles = StyleSheet.create({
     borderColor: colors.danger,
     borderRadius: radius.md,
     paddingVertical: 13,
-    marginTop: 4,
   },
   deleteBtnText: {
     color: colors.text,

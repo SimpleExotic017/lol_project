@@ -3,7 +3,12 @@ import { HextechIconFrame } from "@/components/HextechIconFrame";
 import { HextechTheme } from "@/constants/theme";
 import { useAuth } from "@/context/AuthContext";
 import { useFavorites } from "@/context/FavotiesContext";
-import { fetchProfile, upsertProfile } from "@/lib/supabase";
+import { promptBiometric } from "@/lib/biometrics";
+import {
+  fetchProfile,
+  updatePublicBuildsAuthorName,
+  upsertProfile,
+} from "@/lib/supabase";
 import { uploadProfileAvatar } from "@/storage/avatarStorage";
 import {
   DEFAULT_PROFILE_PREFERENCES,
@@ -17,7 +22,6 @@ import type { Build, Profile } from "@/types/models";
 import { Ionicons } from "@expo/vector-icons";
 import type { User } from "@supabase/supabase-js";
 import * as ImagePicker from "expo-image-picker";
-import * as LocalAuthentication from "expo-local-authentication";
 import * as Notifications from "expo-notifications";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
@@ -104,7 +108,15 @@ async function cancelDailyReminders(): Promise<void> {
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { user, isLoading: authLoading, signOut } = useAuth();
+  const {
+    user,
+    isLoading: authLoading,
+    biometricAvailable,
+    hasBiometricEnrollment,
+    updateBiometricUsername,
+    disableBiometrics,
+    signOut,
+  } = useAuth();
   const { favoriteChampionIds, favoriteBuildIds } = useFavorites();
 
   const profileId = user?.id ?? "guest";
@@ -117,6 +129,7 @@ export default function ProfileScreen() {
   );
   const [privateBuilds, setPrivateBuilds] = useState<Build[]>([]);
   const [isEditing, setIsEditing] = useState(false);
+  const [isUpdatingBiometrics, setIsUpdatingBiometrics] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -200,13 +213,22 @@ export default function ProfileScreen() {
           ? savedPrefs.avatarUri
           : (remote.avatarUri ?? savedPrefs.avatarUri ?? oauthAvatar);
 
+        const resolvedBiometricsEnabled =
+          savedPrefs.biometricsEnabled && hasBiometricEnrollment;
+
         const merged: Profile = {
           ...mergeProfileWithPreferences(
-            { ...remote, summonerName: finalName, avatarUri: avatarToUse },
+            {
+              ...remote,
+              summonerName: finalName,
+              avatarUri: avatarToUse,
+              biometricsEnabled: resolvedBiometricsEnabled,
+            },
             {
               ...savedPrefs,
               summonerName: finalName,
               avatarUri: avatarToUse,
+              biometricsEnabled: resolvedBiometricsEnabled,
             },
           ),
           id: userId,
@@ -217,6 +239,7 @@ export default function ProfileScreen() {
           summonerName: merged.summonerName,
           region: merged.region,
           avatarUri: avatarToUse,
+          biometricsEnabled: merged.biometricsEnabled,
         }));
         setProfile(merged);
       } catch (error) {
@@ -227,12 +250,12 @@ export default function ProfileScreen() {
       }
     }
 
-    hydrateProfile();
+    void hydrateProfile();
 
     return () => {
       isMounted = false;
     };
-  }, [user]);
+  }, [user, hasBiometricEnrollment]);
 
   useFocusEffect(
     useCallback(() => {
@@ -337,6 +360,15 @@ export default function ProfileScreen() {
     setProfile(updatedProfile);
     setIsEditing(false);
 
+    if (next.summonerName && next.summonerName.toLowerCase() !== "username") {
+      await updateBiometricUsername(next.summonerName);
+      try {
+        await updatePublicBuildsAuthorName(user.id, next.summonerName);
+      } catch (error) {
+        console.warn("Could not sync author name to public builds:", error);
+      }
+    }
+
     try {
       await upsertProfile(updatedProfile);
     } catch (error) {
@@ -345,35 +377,67 @@ export default function ProfileScreen() {
   }
 
   async function handleToggleBiometrics(enabled: boolean) {
-    if (!user) return;
+    if (!user || isUpdatingBiometrics) return;
 
-    if (enabled) {
-      const hasHardware = await LocalAuthentication.hasHardwareAsync();
-      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+    setIsUpdatingBiometrics(true);
+    try {
+      if (enabled) {
+        if (!biometricAvailable) {
+          Alert.alert(
+            "Biometrie niet beschikbaar",
+            "Stel eerst Face ID of vingerafdruk in op je toestel.",
+          );
+          return;
+        }
 
-      if (!hasHardware || !isEnrolled) {
-        Alert.alert(
-          "Biometrie niet beschikbaar",
-          "Stel eerst Face ID of vingerafdruk in op je toestel.",
+        const verified = await promptBiometric(
+          "Bevestig met vingerafdruk of Face ID voor je profiel",
         );
-        return;
+        if (!verified) {
+          return;
+        }
+
+        if (!hasBiometricEnrollment) {
+          Alert.alert(
+            "Koppelen bij login",
+            "Log eenmalig uit en weer in met je e-mailadres en wachtwoord (met het vinkje aan) om vingerafdruk te koppelen.",
+          );
+          return;
+        }
+      } else {
+        await disableBiometrics();
       }
 
-      const authResult = await LocalAuthentication.authenticateAsync({
-        promptMessage: "Bevestig biometrie voor je profiel",
-      });
+      const next = await saveProfilePreferences(
+        { biometricsEnabled: enabled },
+        user.id,
+      );
+      const updatedProfile: Profile = {
+        ...profile,
+        id: user.id,
+        summonerName: next.summonerName,
+        region: next.region,
+        biometricsEnabled: enabled,
+        notificationsEnabled: next.notificationsEnabled,
+        darkModeEnabled: next.darkModeEnabled,
+      };
 
-      if (!authResult.success) {
-        return;
+      setPrefs(next);
+      setProfile(updatedProfile);
+
+      try {
+        await upsertProfile(updatedProfile);
+      } catch (error) {
+        console.warn("Could not sync biometrics setting to Supabase:", error);
       }
+    } catch (error: any) {
+      Alert.alert(
+        "Biometrie mislukt",
+        error?.message ?? "Kon biometrische instelling niet bijwerken.",
+      );
+    } finally {
+      setIsUpdatingBiometrics(false);
     }
-
-    const next = await saveProfilePreferences(
-      { biometricsEnabled: enabled },
-      user.id,
-    );
-    setPrefs(next);
-    setProfile((prev) => ({ ...prev, biometricsEnabled: enabled }));
   }
 
   async function handleToggleNotifications(enabled: boolean) {
@@ -414,7 +478,7 @@ export default function ProfileScreen() {
 
   async function handleSignOut() {
     setIsEditing(false);
-    await signOut();
+    await signOut({ clearBiometrics: false });
   }
 
   if (!authLoading && !user) {
@@ -545,6 +609,7 @@ export default function ProfileScreen() {
                 </View>
                 <Switch
                   value={prefs.biometricsEnabled}
+                  disabled={isUpdatingBiometrics}
                   onValueChange={(v) => void handleToggleBiometrics(v)}
                   trackColor={{
                     false: colors.bgElevated,

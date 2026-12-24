@@ -3,8 +3,11 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const PROFILE_PREFS_PREFIX = "@lol_project:profile_prefs:";
 const PRIVATE_BUILDS_KEY = "@lol_project:private_builds";
-const FAVORITE_BUILDS_KEY = "@lol_project:favorite_builds";
-const FAVORITE_CHAMPIONS_KEY = "@lol_project:favorite_champions";
+const FAVORITE_BUILDS_PREFIX = "@lol_project:favorite_builds:";
+const FAVORITE_CHAMPIONS_PREFIX = "@lol_project:favorite_champions:";
+
+const LEGACY_FAVORITE_BUILDS_KEY = "@lol_project:favorite_builds";
+const LEGACY_FAVORITE_CHAMPIONS_KEY = "@lol_project:favorite_champions";
 
 export interface StoredProfilePreferences {
   summonerName: string;
@@ -27,6 +30,25 @@ export const DEFAULT_PROFILE_PREFERENCES: StoredProfilePreferences = {
 function profilePrefsKey(userId: string): string {
   const safeId = userId.trim() || "guest";
   return `${PROFILE_PREFS_PREFIX}${safeId}`;
+}
+
+function favoriteBuildsKey(userId: string): string {
+  return `${FAVORITE_BUILDS_PREFIX}${userId.trim()}`;
+}
+
+function favoriteChampionsKey(userId: string): string {
+  return `${FAVORITE_CHAMPIONS_PREFIX}${userId.trim()}`;
+}
+
+function isAuthenticatedUserId(userId?: string): userId is string {
+  return Boolean(userId && userId.trim() && userId.trim() !== "guest");
+}
+
+export async function clearLegacyFavoriteStorage(): Promise<void> {
+  await AsyncStorage.multiRemove([
+    LEGACY_FAVORITE_BUILDS_KEY,
+    LEGACY_FAVORITE_CHAMPIONS_KEY,
+  ]).catch(() => {});
 }
 
 export async function loadProfilePreferences(
@@ -95,8 +117,24 @@ export async function savePrivateBuilds(builds: Build[]): Promise<void> {
   await AsyncStorage.setItem(PRIVATE_BUILDS_KEY, JSON.stringify(builds));
 }
 
-export async function loadFavoriteBuilds(): Promise<Build[]> {
-  const raw = await AsyncStorage.getItem(FAVORITE_BUILDS_KEY);
+export async function upsertPrivateBuild(build: Build): Promise<Build[]> {
+  const current = await loadPrivateBuilds();
+  const next = [build, ...current.filter((b) => b.id !== build.id)];
+  await savePrivateBuilds(next);
+  return next;
+}
+
+export async function removePrivateBuild(buildId: string): Promise<Build[]> {
+  const current = await loadPrivateBuilds();
+  const next = current.filter((b) => b.id !== buildId);
+  await savePrivateBuilds(next);
+  return next;
+}
+
+export async function loadFavoriteBuilds(userId?: string): Promise<Build[]> {
+  if (!isAuthenticatedUserId(userId)) return [];
+
+  const raw = await AsyncStorage.getItem(favoriteBuildsKey(userId));
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as Build[];
@@ -106,32 +144,58 @@ export async function loadFavoriteBuilds(): Promise<Build[]> {
   }
 }
 
-export async function saveFavoriteBuilds(builds: Build[]): Promise<void> {
-  await AsyncStorage.setItem(FAVORITE_BUILDS_KEY, JSON.stringify(builds));
+export async function saveFavoriteBuilds(
+  builds: Build[],
+  userId?: string,
+): Promise<void> {
+  if (!isAuthenticatedUserId(userId)) return;
+  await AsyncStorage.setItem(favoriteBuildsKey(userId), JSON.stringify(builds));
 }
 
-export async function upsertLocalFavoriteBuild(build: Build): Promise<Build[]> {
-  const current = await loadFavoriteBuilds();
+export async function upsertLocalFavoriteBuild(
+  build: Build,
+  userId?: string,
+): Promise<Build[]> {
+  if (!isAuthenticatedUserId(userId)) return [];
+
+  const current = await loadFavoriteBuilds(userId);
   const next = [build, ...current.filter((b) => b.id !== build.id)];
-  await saveFavoriteBuilds(next);
+  await saveFavoriteBuilds(next, userId);
   return next;
+}
+
+export async function updateLocalFavoriteBuildIfPresent(
+  build: Build,
+  userId?: string,
+): Promise<void> {
+  if (!isAuthenticatedUserId(userId)) return;
+
+  const current = await loadFavoriteBuilds(userId);
+  if (!current.some((b) => b.id === build.id)) return;
+
+  const next = current.map((b) => (b.id === build.id ? build : b));
+  await saveFavoriteBuilds(next, userId);
 }
 
 export async function removeLocalFavoriteBuild(
   buildId: string,
+  userId?: string,
 ): Promise<Build[]> {
-  const current = await loadFavoriteBuilds();
+  if (!isAuthenticatedUserId(userId)) return [];
+
+  const current = await loadFavoriteBuilds(userId);
   const next = current.filter((b) => b.id !== buildId);
-  await saveFavoriteBuilds(next);
+  await saveFavoriteBuilds(next, userId);
   return next;
 }
 
 export async function findLocalBuildById(
   buildId: string,
+  userId?: string,
 ): Promise<Build | null> {
   const [privates, favorites] = await Promise.all([
     loadPrivateBuilds(),
-    loadFavoriteBuilds(),
+    loadFavoriteBuilds(userId),
   ]);
   return (
     privates.find((b) => b.id === buildId) ??
@@ -140,8 +204,12 @@ export async function findLocalBuildById(
   );
 }
 
-export async function loadFavoriteChampionIds(): Promise<string[]> {
-  const raw = await AsyncStorage.getItem(FAVORITE_CHAMPIONS_KEY);
+export async function loadFavoriteChampionIds(
+  userId?: string,
+): Promise<string[]> {
+  if (!isAuthenticatedUserId(userId)) return [];
+
+  const raw = await AsyncStorage.getItem(favoriteChampionsKey(userId));
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as string[];
@@ -151,6 +219,10 @@ export async function loadFavoriteChampionIds(): Promise<string[]> {
   }
 }
 
-export async function saveFavoriteChampionIds(ids: string[]): Promise<void> {
-  await AsyncStorage.setItem(FAVORITE_CHAMPIONS_KEY, JSON.stringify(ids));
+export async function saveFavoriteChampionIds(
+  ids: string[],
+  userId?: string,
+): Promise<void> {
+  if (!isAuthenticatedUserId(userId)) return;
+  await AsyncStorage.setItem(favoriteChampionsKey(userId), JSON.stringify(ids));
 }

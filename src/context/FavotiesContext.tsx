@@ -1,14 +1,26 @@
+import { useAuth } from "@/context/AuthContext";
 import {
+  clearLegacyFavoriteStorage,
   loadFavoriteBuilds,
+  loadFavoriteChampionIds,
   removeLocalFavoriteBuild,
+  saveFavoriteChampionIds,
   upsertLocalFavoriteBuild,
 } from "@/storage/localStore";
 import type { Build } from "@/types/models";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
-const FAV_CHAMPIONS_KEY = "lol_companion_fav_champions_v1";
-const FAV_BUILD_IDS_KEY = "lol_companion_fav_build_ids_v1";
+function getBuildIdsKey(userId: string) {
+  return `lol_companion_fav_build_ids_v1_${userId}`;
+}
 
 interface FavoritesContextValue {
   favoriteChampionIds: string[];
@@ -17,62 +29,160 @@ interface FavoritesContextValue {
   isBuildFavorite: (id: string) => boolean;
   toggleFavoriteChampion: (id: string) => Promise<void>;
   toggleFavoriteBuild: (buildOrId: Build | string) => Promise<void>;
+  replaceFavoriteBuildId: (oldId: string, build: Build) => Promise<void>;
 }
 
 const FavoritesContext = createContext<FavoritesContextValue | null>(null);
 
 export function FavoritesProvider({ children }: { children: React.ReactNode }) {
+  const { user, isLoading: authLoading } = useAuth();
   const [favoriteChampionIds, setFavoriteChampionIds] = useState<string[]>([]);
   const [favoriteBuildIds, setFavoriteBuildIds] = useState<string[]>([]);
 
+  const championsRef = useRef<string[]>([]);
+  const buildIdsRef = useRef<string[]>([]);
+  championsRef.current = favoriteChampionIds;
+  buildIdsRef.current = favoriteBuildIds;
+
   useEffect(() => {
-    Promise.all([
-      AsyncStorage.getItem(FAV_CHAMPIONS_KEY),
-      AsyncStorage.getItem(FAV_BUILD_IDS_KEY),
-      loadFavoriteBuilds(),
-    ]).then(([champRaw, buildIdsRaw, storedBuilds]) => {
-      if (champRaw) {
-        try {
-          setFavoriteChampionIds(JSON.parse(champRaw));
-        } catch {}
-      }
-      const parsedIds: string[] = buildIdsRaw ? JSON.parse(buildIdsRaw) : [];
-      const mergedIds = Array.from(
-        new Set([...parsedIds, ...storedBuilds.map((b) => b.id)]),
-      );
-      setFavoriteBuildIds(mergedIds);
-    });
-  }, []);
+    let isMounted = true;
 
-  const isChampionFavorite = (id: string) => favoriteChampionIds.includes(id);
-  const isBuildFavorite = (id: string) => favoriteBuildIds.includes(id);
-
-  async function toggleFavoriteChampion(id: string) {
-    const next = favoriteChampionIds.includes(id)
-      ? favoriteChampionIds.filter((item) => item !== id)
-      : [id, ...favoriteChampionIds];
-
-    setFavoriteChampionIds(next);
-    await AsyncStorage.setItem(FAV_CHAMPIONS_KEY, JSON.stringify(next));
-  }
-
-  async function toggleFavoriteBuild(buildOrId: Build | string) {
-    const buildId = typeof buildOrId === "string" ? buildOrId : buildOrId.id;
-    const alreadyFavorite = favoriteBuildIds.includes(buildId);
-
-    const nextIds = alreadyFavorite
-      ? favoriteBuildIds.filter((item) => item !== buildId)
-      : [buildId, ...favoriteBuildIds];
-
-    setFavoriteBuildIds(nextIds);
-    await AsyncStorage.setItem(FAV_BUILD_IDS_KEY, JSON.stringify(nextIds));
-
-    if (alreadyFavorite) {
-      await removeLocalFavoriteBuild(buildId);
-    } else if (typeof buildOrId !== "string") {
-      await upsertLocalFavoriteBuild(buildOrId);
+    if (authLoading) {
+      return;
     }
-  }
+
+    if (!user?.id) {
+      setFavoriteChampionIds([]);
+      setFavoriteBuildIds([]);
+      void clearLegacyFavoriteStorage();
+      return;
+    }
+
+    const userId = user.id;
+    const buildIdsKey = getBuildIdsKey(userId);
+
+    Promise.all([
+      loadFavoriteChampionIds(userId),
+      AsyncStorage.getItem(buildIdsKey),
+      loadFavoriteBuilds(userId),
+    ])
+      .then(([storedChampionIds, buildIdsRaw, storedBuilds]) => {
+        if (!isMounted) return;
+
+        let parsedIds: string[] = [];
+        if (buildIdsRaw) {
+          try {
+            const rawIds = JSON.parse(buildIdsRaw);
+            if (Array.isArray(rawIds)) {
+              parsedIds = rawIds.map(String);
+            }
+          } catch {}
+        }
+
+        const mergedBuildIds = Array.from(
+          new Set([...parsedIds, ...storedBuilds.map((b) => String(b.id))]),
+        );
+
+        setFavoriteChampionIds(storedChampionIds);
+        setFavoriteBuildIds(mergedBuildIds);
+      })
+      .catch(() => {
+        if (isMounted) {
+          setFavoriteChampionIds([]);
+          setFavoriteBuildIds([]);
+        }
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [user?.id, authLoading]);
+
+  const isChampionFavorite = useCallback(
+    (id: string) => {
+      if (!user?.id) return false;
+      return favoriteChampionIds.includes(id);
+    },
+    [user?.id, favoriteChampionIds],
+  );
+
+  const isBuildFavorite = useCallback(
+    (id: string) => {
+      if (!user?.id) return false;
+      return favoriteBuildIds.includes(id);
+    },
+    [user?.id, favoriteBuildIds],
+  );
+
+  const toggleFavoriteChampion = useCallback(
+    async (id: string) => {
+      if (!user?.id) return;
+
+      const current = championsRef.current;
+      const next = current.includes(id)
+        ? current.filter((item) => item !== id)
+        : [id, ...current];
+
+      championsRef.current = next;
+      setFavoriteChampionIds(next);
+      await saveFavoriteChampionIds(next, user.id);
+    },
+    [user?.id],
+  );
+
+  const toggleFavoriteBuild = useCallback(
+    async (buildOrId: Build | string) => {
+      if (!user?.id) return;
+
+      const buildId = typeof buildOrId === "string" ? buildOrId : buildOrId.id;
+      const current = buildIdsRef.current;
+      const alreadyFavorite = current.includes(buildId);
+
+      const nextIds = alreadyFavorite
+        ? current.filter((item) => item !== buildId)
+        : [buildId, ...current];
+
+      buildIdsRef.current = nextIds;
+      setFavoriteBuildIds(nextIds);
+      await AsyncStorage.setItem(
+        getBuildIdsKey(user.id),
+        JSON.stringify(nextIds),
+      );
+
+      if (alreadyFavorite) {
+        await removeLocalFavoriteBuild(buildId, user.id);
+      } else if (typeof buildOrId !== "string") {
+        await upsertLocalFavoriteBuild(buildOrId, user.id);
+      }
+    },
+    [user?.id],
+  );
+
+  const replaceFavoriteBuildId = useCallback(
+    async (oldId: string, build: Build) => {
+      if (!user?.id) return;
+
+      const current = buildIdsRef.current;
+      const wasFavorite = current.includes(oldId) || current.includes(build.id);
+      if (!wasFavorite) return;
+
+      const withoutOld = current.filter(
+        (item) => item !== oldId && item !== build.id,
+      );
+      const nextIds = [build.id, ...withoutOld];
+
+      buildIdsRef.current = nextIds;
+      setFavoriteBuildIds(nextIds);
+      await AsyncStorage.setItem(
+        getBuildIdsKey(user.id),
+        JSON.stringify(nextIds),
+      );
+
+      await removeLocalFavoriteBuild(oldId, user.id);
+      await upsertLocalFavoriteBuild(build, user.id);
+    },
+    [user?.id],
+  );
 
   return (
     <FavoritesContext.Provider
@@ -83,6 +193,7 @@ export function FavoritesProvider({ children }: { children: React.ReactNode }) {
         isBuildFavorite,
         toggleFavoriteChampion,
         toggleFavoriteBuild,
+        replaceFavoriteBuildId,
       }}
     >
       {children}

@@ -64,7 +64,7 @@ function BuildsSkeletonList() {
 
 export default function BuildsScreen() {
   const router = useRouter();
-  const { requireAuth } = useAuth();
+  const { user, isLoading: authLoading, requireAuth } = useAuth();
   const { isBuildFavorite, toggleFavoriteBuild } = useFavorites();
 
   const [activeTab, setActiveTab] = useState<BuildTab>("community");
@@ -76,21 +76,25 @@ export default function BuildsScreen() {
   useFocusEffect(
     useCallback(() => {
       let isMounted = true;
+      if (authLoading) return;
 
       async function loadBuilds() {
         try {
           setIsLoading(true);
+          const userId = user?.id;
           const [loadedPublic, loadedPrivate, localFavs, itemRes] =
             await Promise.all([
               fetchPublicBuilds(),
               loadPrivateBuilds(),
-              loadFavoriteBuilds(),
+              userId ? loadFavoriteBuilds(userId) : Promise.resolve([]),
               supabase.from("items").select("id, name, icon_url, gold_cost"),
             ]);
 
-          for (const pub of loadedPublic) {
-            if (localFavs.some((f) => f.id === pub.id)) {
-              await upsertLocalFavoriteBuild(pub);
+          if (userId) {
+            for (const pub of loadedPublic) {
+              if (localFavs.some((f) => f.id === pub.id)) {
+                await upsertLocalFavoriteBuild(pub, userId);
+              }
             }
           }
 
@@ -119,12 +123,12 @@ export default function BuildsScreen() {
         }
       }
 
-      loadBuilds();
+      void loadBuilds();
 
       return () => {
         isMounted = false;
       };
-    }, []),
+    }, [user?.id, authLoading]),
   );
 
   const activeBuilds = activeTab === "community" ? publicBuilds : privateBuilds;

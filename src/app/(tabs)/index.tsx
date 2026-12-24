@@ -1,6 +1,7 @@
 import { HextechIconFrame } from "@/components/HextechIconFrame";
 import { HextechSkeleton } from "@/components/HextechSkeleton";
 import { HextechTheme } from "@/constants/theme";
+import { useAuth } from "@/context/AuthContext";
 import { useFavorites } from "@/context/FavotiesContext";
 import { fetchChampions } from "@/lib/supabase";
 import type { Champion } from "@/types/models";
@@ -54,6 +55,7 @@ function ChampionsSkeletonList() {
 
 export default function ChampionsScreen() {
   const router = useRouter();
+  const { requireAuth } = useAuth();
   const { isChampionFavorite, toggleFavoriteChampion } = useFavorites();
 
   const [champions, setChampions] = useState<Champion[]>([]);
@@ -209,7 +211,10 @@ export default function ChampionsScreen() {
                   </Text>
                 </View>
                 <Pressable
-                  onPress={() => void toggleFavoriteChampion(item.id)}
+                  onPress={() => {
+                    if (!requireAuth("/(tabs)")) return;
+                    void toggleFavoriteChampion(item.id);
+                  }}
                   hitSlop={8}
                 >
                   <Ionicons
