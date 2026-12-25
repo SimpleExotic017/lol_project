@@ -185,7 +185,7 @@ export default function LoginScreen() {
     ? `Inloggen als ${biometricUsername}`
     : biometricEmail
       ? `Inloggen als ${biometricEmail}`
-      : "Inloggen met vingerafdruk / Face ID";
+      : "Inloggen met vingerafdruk";
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -252,7 +252,7 @@ export default function LoginScreen() {
                   color={colors.cyan}
                 />
                 <Text style={styles.checkboxText}>
-                  Sla e-mail & wachtwoord op voor vingerafdruk / Face ID
+                  Sla e-mail & wachtwoord op voor vingerafdruk
                 </Text>
               </Pressable>
             ) : null}

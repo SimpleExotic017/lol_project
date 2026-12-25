@@ -392,13 +392,13 @@ export default function ProfileScreen() {
         if (!biometricAvailable) {
           Alert.alert(
             "Biometrie niet beschikbaar",
-            "Stel eerst Face ID of vingerafdruk in op je toestel.",
+            "Stel eerst vingerafdruk in op je toestel.",
           );
           return;
         }
 
         const verified = await promptBiometric(
-          "Bevestig met vingerafdruk of Face ID voor je profiel",
+          "Bevestig met vingerafdruk voor je profiel",
         );
         if (!verified) {
           return;
@@ -600,7 +600,7 @@ export default function ProfileScreen() {
               <View style={styles.settingRow}>
                 <View style={styles.settingLeft}>
                   <Ionicons name="finger-print" size={20} color={colors.cyan} />
-                  <Text style={styles.settingText}>Face ID / Vingerafdruk</Text>
+                  <Text style={styles.settingText}>Vingerafdruk</Text>
                 </View>
                 <Switch
                   value={prefs.biometricsEnabled}
@@ -667,9 +667,7 @@ export default function ProfileScreen() {
             onPress={() => void handleSignOut()}
           >
             <Ionicons name="log-out-outline" size={18} color={colors.danger} />
-            <Text style={styles.logoutText}>
-              Uitloggen ({profileId.slice(0, 8)})
-            </Text>
+            <Text style={styles.logoutText}>Uitloggen</Text>
           </Pressable>
         }
         ListEmptyComponent={

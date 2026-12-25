@@ -186,7 +186,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const verified = await promptBiometric(
-      "Bevestig met vingerafdruk of Face ID om in te loggen",
+      "Bevestig met vingerafdruk om in te loggen",
     );
     if (!verified) {
       return false;

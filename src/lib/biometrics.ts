@@ -22,7 +22,7 @@ export async function isBiometricAvailable(): Promise<boolean> {
 }
 
 export async function promptBiometric(
-  promptMessage = "Log in met vingerafdruk of Face ID",
+  promptMessage = "Log in met vingerafdruk",
 ): Promise<boolean> {
   if (Platform.OS === "web") return false;
 
